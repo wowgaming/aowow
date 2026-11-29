@@ -73,6 +73,47 @@ jobs:
           echo "run auto-update.py"
           python auto-update.py ${{ secrets.FTP_PASSWORD }}
 
+        # global.js, the datasets and the widgets are gitignored build output, so sync-ftp never uploads them.
+        # Rebuild them against the DB just deployed, with the live host baked in (generate-db.sh leaves site_host empty).
+        # realms and realmmenu are left out: they read the runner's auth DB, not the live realms.
+      - name: "build the generated files for altervista"
+        run: |
+          mysql -u root -ppassword -P 63306 -h 127.0.0.1 tmp_aowow -e "
+            UPDATE aowow_config SET value = 'wowgaming.altervista.org/aowow'        WHERE \`key\` = 'site_host';
+            UPDATE aowow_config SET value = 'wowgaming.altervista.org/aowow/static' WHERE \`key\` = 'static_host';
+            UPDATE aowow_config SET value = '1'                                     WHERE \`key\` = 'force_ssl';"
+
+          php aowow --build=demo,enchants,gems,globaljs,glyphs,itemscaling,itemsets,pets,profiler,robots,searchbox,searchplugin,spellscaling,statistics,talentcalc,tooltips,weightpresets
+
+          grep -q "g_host      = 'https://wowgaming.altervista.org/aowow'" static/widgets/power.js
+
+      - name: "keep the generated files as an artifact"
+        uses: actions/upload-artifact@v4
+        with:
+          name: aowow-generated-files
+          path: |
+            static/js/global.js
+            static/widgets/power.js
+            static/widgets/power/demo.html
+            static/widgets/searchbox.js
+            static/widgets/searchbox/searchbox.html
+            static/download/searchplugins/aowow.xml
+            robots.txt
+            datasets/
+            !datasets/realms
+
+      - name: "upload the generated files to altervista"
+        env:
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          files="static/js/global.js static/widgets/power.js static/widgets/power/demo.html static/widgets/searchbox.js static/widgets/searchbox/searchbox.html static/download/searchplugins/aowow.xml robots.txt"
+          files="$files $(find datasets -type f ! -path datasets/realms | sort)"
+
+          for file in $files; do
+              curl --fail --silent --show-error --ftp-create-dirs --user "wowgaming:$FTP_PASSWORD" \
+                  --upload-file "$file" "ftp://wowgaming@ftp.wowgaming.altervista.org/aowow/$file"
+          done
+
       - name: "update the homepage rev"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
