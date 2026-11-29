@@ -54,3 +54,9 @@
 # others
 **/.DS_store
 setup/venv/
+# setup/generate-db.sh output
+/client-data.zip
+/client-data/
+/aowow_update.sql
+/acore_world.sql
+/aowow_db.sql.zip
