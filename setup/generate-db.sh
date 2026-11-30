@@ -78,6 +78,20 @@ sql "$AOWOW_DB" -e "UPDATE aowow_config SET \`value\` = '0' WHERE \`key\` IN ('d
 
 if [ "$DUMP" = "1" ]; then
     mysqldump -u "$DB_USER" -p"$DB_PASS" -h "$DB_HOST" -P "$DB_PORT" "$AOWOW_DB" --ignore-table="$AOWOW_DB.aowow_config" > aowow_update.sql
+
+    # aowow_config is kept out of the dump above so the target keeps its own settings. Bring the target's table
+    # up to date instead: add or retype the columns that differ, then insert the keys it lacks with the
+    # default values (nothing site-specific is set in $AOWOW_DB at this point). Existing rows stay untouched.
+    # shellcheck disable=SC2016 # the backticks in the sed pattern are literal
+    sql -N --raw "$AOWOW_DB" -e "SHOW CREATE TABLE aowow_config" | sed -n 's/^  \(`.*`.*[^,]\),\{0,1\}$/\1/p' |
+    while IFS= read -r def; do
+        col="${def#\`}"; col="${col%%\`*}"
+        type=$(sql -N "$AOWOW_DB" -e "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'aowow_config' AND COLUMN_NAME = '$col'" < /dev/null)
+        def="${def//\'/\'\'}"; type="${type//\'/\'\'}"
+        echo "SET @ddl = (SELECT CASE WHEN COUNT(*) = 0 THEN 'ALTER TABLE \`aowow_config\` ADD COLUMN $def' WHEN MAX(COLUMN_TYPE) <> '$type' THEN 'ALTER TABLE \`aowow_config\` MODIFY COLUMN $def' ELSE 'DO 0' END FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'aowow_config' AND COLUMN_NAME = '$col');"
+        echo "PREPARE ddl FROM @ddl; EXECUTE ddl; DEALLOCATE PREPARE ddl;"
+    done >> aowow_update.sql
+    mysqldump -u "$DB_USER" -p"$DB_PASS" -h "$DB_HOST" -P "$DB_PORT" "$AOWOW_DB" aowow_config --no-create-info --insert-ignore --complete-insert --skip-extended-insert >> aowow_update.sql
     mysqldump -u "$DB_USER" -p"$DB_PASS" -h "$DB_HOST" -P "$DB_PORT" "$WORLD_DB" > acore_world.sql
     zip -q aowow_db.sql.zip aowow_update.sql acore_world.sql
 fi
