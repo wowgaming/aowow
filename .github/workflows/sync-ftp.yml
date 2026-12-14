@@ -35,3 +35,11 @@ jobs:
 
           echo "All PHP files updated!"
 
+      # the global.js built by generate-aowow-database relies on these (e.g. new LANG strings in static/js/locale_*.js)
+      - name: "update the static scripts and styles"
+        run: |
+          git ls-files static/js static/css | while read file; do
+              curl --fail --silent --show-error --ftp-create-dirs --user "wowgaming:${{ secrets.FTP_PASSWORD }}" \
+                  --upload-file "$file" "ftp://wowgaming@ftp.wowgaming.altervista.org/aowow/$file"
+          done
+
