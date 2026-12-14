@@ -91,6 +91,12 @@ if [ "$DUMP" = "1" ]; then
         echo "SET @ddl = (SELECT CASE WHEN COUNT(*) = 0 THEN 'ALTER TABLE \`aowow_config\` ADD COLUMN $def' WHEN MAX(COLUMN_TYPE) <> '$type' THEN 'ALTER TABLE \`aowow_config\` MODIFY COLUMN $def' ELSE 'DO 0' END FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'aowow_config' AND COLUMN_NAME = '$col');"
         echo "PREPARE ddl FROM @ddl; EXECUTE ddl; DEALLOCATE PREPARE ddl;"
     done >> aowow_update.sql
+    # key renames from setup/sql/updates never reach the target, so replay them before the insert below,
+    # which would otherwise add the new key with its default and leave the old row in place with its old meaning.
+    # flags guard the reused key (e.g. the new bool 'debug'); IGNORE skips targets that already have the new key.
+    cat >> aowow_update.sql <<'SQL'
+UPDATE IGNORE `aowow_config` SET `key` = 'log_level', `comment` = 'error_reporting density - 0:None, 1:Error, 2:Warning, 3:Info' WHERE `key` = 'debug' AND `flags` = 145;
+SQL
     mysqldump -u "$DB_USER" -p"$DB_PASS" -h "$DB_HOST" -P "$DB_PORT" "$AOWOW_DB" aowow_config --no-create-info --insert-ignore --complete-insert --skip-extended-insert >> aowow_update.sql
     mysqldump -u "$DB_USER" -p"$DB_PASS" -h "$DB_HOST" -P "$DB_PORT" "$WORLD_DB" > acore_world.sql
     zip -q aowow_db.sql.zip aowow_update.sql acore_world.sql
