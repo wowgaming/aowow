@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      # the URLs use altervista.org as host name (see the curl config step), so an
+      # override only works for a server whose certificate covers altervista.org
       FTP_HOST: ${{ vars.FTP_HOST || 'ftp.wowgaming.altervista.org' }}
       FTP_USER: ${{ vars.FTP_USER || 'wowgaming' }}
       FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
@@ -78,15 +80,16 @@ jobs:
               all_files > files.txt
           else
               {
-                  git diff --name-only --diff-filter=ACMRT "$deployed" HEAD -- '*.php' static/js static/css
+                  git diff --name-only --no-renames --diff-filter=ACMT "$deployed" HEAD -- '*.php' static/js static/css
                   if ! git diff --quiet "$deployed" HEAD -- composer.json composer.lock; then
                       find includes/libs -type f -name '*.php'
                   fi
               } > files.txt
 
-              deleted=$(git diff --name-only --diff-filter=D "$deployed" HEAD -- '*.php' static/js static/css)
+              # --no-renames, so a moved file is listed here with its old path
+              deleted=$(git diff --name-only --no-renames --diff-filter=D "$deployed" HEAD -- '*.php' static/js static/css)
               if [ -n "$deleted" ]; then
-                  echo "::warning::these files were deleted in git but stay on the server, remove them by hand if needed"
+                  echo "::warning::these files were deleted or moved in git but stay on the server, remove them by hand if needed"
                   echo "$deleted"
               fi
           fi
