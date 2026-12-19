@@ -24,7 +24,6 @@ jobs:
       FTP_USER: ${{ vars.FTP_USER || 'wowgaming' }}
       FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
       FULL: ${{ inputs.full }}
-      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,8 +45,9 @@ jobs:
           cfg="$RUNNER_TEMP/curl.cfg"
           install -m 600 /dev/null "$cfg"
           esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
-          # the FTPS certificate is only valid for *.altervista.org, so the URLs use
-          # altervista.org as host name and connect-to sends them to the real server
+          # the FTPS certificate covers altervista.org and *.altervista.org but not the
+          # two-level ftp.<user>.altervista.org, so the URLs use altervista.org as host
+          # name and connect-to sends them to the real server
           {
             echo "user = \"$(esc "$FTP_USER"):$(esc "$FTP_PASSWORD")\""
             echo "connect-to = \"altervista.org:21:$FTP_HOST:21\""
