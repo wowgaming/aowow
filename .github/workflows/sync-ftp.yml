@@ -1,17 +1,39 @@
 name: sync-ftp
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: "upload every file, not only the ones changed since the last deploy"
+        type: boolean
+        default: false
+      dry_run:
+        description: "only list the files that would be uploaded"
+        type: boolean
+        default: false
+
+concurrency:
+  group: sync-ftp
+  cancel-in-progress: false
 
 jobs:
   sync-ftp-files:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FTP_HOST: ${{ vars.FTP_HOST || 'ftp.wowgaming.altervista.org' }}
+      FTP_USER: ${{ vars.FTP_USER || 'wowgaming' }}
+      FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+      FULL: ${{ inputs.full }}
+      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       # the composer libraries (includes/libs) are not in git but have to be on the server
       - name: setup php
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: "8.4"
           tools: composer
@@ -19,27 +41,73 @@ jobs:
       - name: install the composer libraries
         run: composer install --no-dev --no-interaction --no-progress
 
-      - name: "update the PHP files"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: write the curl config
         run: |
-          find . -type f -name "*.php" | while read file; do
-              # Get the relative path
-              remote_path="aowow/${file#./}"
-              
-              remote_dir=$(dirname "$remote_path")
-              # echo "$file"
-              # echo "ftp://wowgaming@ftp.wowgaming.altervista.org/$remote_path"
-              curl --user wowgaming:${{ secrets.FTP_PASSWORD }} --upload-file "$file" "ftp://wowgaming@ftp.wowgaming.altervista.org/$remote_path"
-          done
+          cfg="$RUNNER_TEMP/curl.cfg"
+          install -m 600 /dev/null "$cfg"
+          esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+          # the FTPS certificate is only valid for *.altervista.org, so the URLs use
+          # altervista.org as host name and connect-to sends them to the real server
+          {
+            echo "user = \"$(esc "$FTP_USER"):$(esc "$FTP_PASSWORD")\""
+            echo "connect-to = \"altervista.org:21:$FTP_HOST:21\""
+            echo "ssl-reqd"
+            echo "silent"
+            echo "show-error"
+            echo "fail"
+            echo "fail-early"
+          } > "$cfg"
+          echo "CURL_CFG=$cfg" >> "$GITHUB_ENV"
+          echo "FTP_ROOT=ftp://altervista.org/aowow" >> "$GITHUB_ENV"
 
-          echo "All PHP files updated!"
-
-      # the global.js built by generate-aowow-database relies on these (e.g. new LANG strings in static/js/locale_*.js)
-      - name: "update the static scripts and styles"
+      - name: list the files to upload
         run: |
-          git ls-files static/js static/css | while read file; do
-              curl --fail --silent --show-error --ftp-create-dirs --user "wowgaming:${{ secrets.FTP_PASSWORD }}" \
-                  --upload-file "$file" "ftp://wowgaming@ftp.wowgaming.altervista.org/aowow/$file"
-          done
+          all_files() {
+            git ls-files '*.php' static/js static/css
+            find includes/libs -type f -name '*.php'
+          }
 
+          deployed=$(curl -K "$CURL_CFG" "$FTP_ROOT/.deployed-sha" 2>/dev/null | tr -d '[:space:]' || true)
+          echo "deployed commit: ${deployed:-none}"
+
+          if [ "$FULL" = true ]; then
+              echo "full upload requested"
+              all_files > files.txt
+          elif ! [[ "$deployed" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$deployed^{commit}" 2>/dev/null; then
+              echo "::warning::the deployed commit is unknown, uploading everything"
+              all_files > files.txt
+          else
+              {
+                  git diff --name-only --diff-filter=ACMRT "$deployed" HEAD -- '*.php' static/js static/css
+                  if ! git diff --quiet "$deployed" HEAD -- composer.json composer.lock; then
+                      find includes/libs -type f -name '*.php'
+                  fi
+              } > files.txt
+
+              deleted=$(git diff --name-only --diff-filter=D "$deployed" HEAD -- '*.php' static/js static/css)
+              if [ -n "$deleted" ]; then
+                  echo "::warning::these files were deleted in git but stay on the server, remove them by hand if needed"
+                  echo "$deleted"
+              fi
+          fi
+
+          sort -u -o files.txt files.txt
+          echo "$(wc -l < files.txt) files to upload:"
+          cat files.txt
+
+      - name: upload the files
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [ ! -s files.txt ]; then
+              echo "nothing to upload"
+          else
+              # one curl process for every file, so the FTP connection is reused
+              while IFS= read -r file; do
+                  printf 'upload-file = "%s"\nurl = "%s/%s"\n' "$file" "$FTP_ROOT" "$file"
+              done < files.txt > uploads.cfg
+              curl -K "$CURL_CFG" --ftp-create-dirs -K uploads.cfg
+          fi
+
+          git rev-parse HEAD > "$RUNNER_TEMP/.deployed-sha"
+          curl -K "$CURL_CFG" --upload-file "$RUNNER_TEMP/.deployed-sha" "$FTP_ROOT/.deployed-sha"
+          echo "deployed $(git rev-parse HEAD)"
